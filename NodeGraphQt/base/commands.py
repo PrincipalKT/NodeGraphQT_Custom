@@ -403,6 +403,18 @@ class PortDisconnectedCmd(QtWidgets.QUndoCommand):
         self.source = src_port
         self.target = trg_port
         self.emit_signal = emit_signal
+        self.waypoints = None
+        src_view = getattr(src_port, 'view', None)
+        trg_view = getattr(trg_port, 'view', None)
+        if src_view and trg_view:
+            for pipe in getattr(src_view, 'connected_pipes', []):
+                if pipe.input_port == trg_view or pipe.output_port == trg_view:
+                    if pipe.waypoints:
+                        self.waypoints = [
+                            [round(wp.x(), 1), round(wp.y(), 1)]
+                            for wp in pipe.waypoints
+                        ]
+                    break
 
     def undo(self):
         src_model = self.source.model
@@ -413,7 +425,14 @@ class PortDisconnectedCmd(QtWidgets.QUndoCommand):
         src_model.connected_ports[trg_id].append(self.target.name())
         trg_model.connected_ports[src_id].append(self.source.name())
 
+        viewer = getattr(self.source.node().graph, '_viewer', None)
+        if viewer and self.waypoints:
+            viewer._pending_pipe_waypoints = self.waypoints
+
         self.source.view.connect_to(self.target.view)
+
+        if viewer:
+            viewer._pending_pipe_waypoints = None
 
         # emit "port_connected" signal from the parent graph.
         if self.emit_signal:

@@ -114,6 +114,7 @@ class NodeScene(QtWidgets.QGraphicsScene):
 
     def mousePressEvent(self, event):
         selected_nodes = self.viewer().selected_nodes()
+        selected_pipes = self.viewer().selected_pipes()
         if self.viewer():
             self.viewer().sceneMousePressEvent(event)
         super(NodeScene, self).mousePressEvent(event)
@@ -125,6 +126,8 @@ class NodeScene(QtWidgets.QGraphicsScene):
         if keep_selection:
             for node in selected_nodes:
                 node.setSelected(True)
+            for pipe in selected_pipes:
+                pipe.setSelected(True)
 
     def mouseMoveEvent(self, event):
         if self.viewer():

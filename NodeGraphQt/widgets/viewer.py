@@ -81,6 +81,8 @@ class NodeViewer(QtWidgets.QGraphicsView):
 
         self._pipe_layout = PipeLayoutEnum.CURVED.value
         self._detached_port = None
+        self._detached_waypoints = None
+        self._live_pipe_from_selected_pipe = False
         self._start_port = None
         self._origin_pos = None
         self._previous_pos = QtCore.QPoint(int(self.width() / 2),
@@ -380,6 +382,36 @@ class NodeViewer(QtWidgets.QGraphicsView):
                                 action.node_id = n_id
                     _assign_node_id(ctx_menu, node.id)
                     prompted_data = 'nodes', node.id
+
+        if not ctx_menu:
+            pos = self.mapToScene(event.pos())
+            items = self._items_near(pos, None, 10, 10)
+            clicked_selected_pipes = [
+                i for i in items
+                if isinstance(i, PipeItem)
+                and not isinstance(i, LivePipeItem)
+                and i.isSelected()
+                and i.input_port and i.output_port
+            ]
+            if clicked_selected_pipes:
+                all_selected = [
+                    p for p in self.selected_pipes()
+                    if p.input_port and p.output_port
+                ]
+                if not all_selected:
+                    all_selected = clicked_selected_pipes
+                pipe_menu = BaseMenu('Stream', self)
+                label = (
+                    'Delete Stream'
+                    if len(all_selected) == 1
+                    else 'Delete Streams ({})'.format(len(all_selected))
+                )
+                action = pipe_menu.addAction(label)
+                action.triggered.connect(
+                    lambda checked=False, pipes=list(all_selected): self._delete_pipes(pipes)
+                )
+                pipe_menu.exec_(event.globalPos())
+                return super(NodeViewer, self).contextMenuEvent(event)
 
         if not ctx_menu:
             ctx_menu = ctx_menus['graph']
@@ -904,8 +936,11 @@ class NodeViewer(QtWidgets.QGraphicsView):
             if port.locked:
                 return
 
+            self._detached_waypoints = None
             if not port.multi_connection and port.connected_ports:
                 self._detached_port = port.connected_ports[0]
+                if port.connected_pipes:
+                    self._detached_waypoints = port.connected_pipes[0].waypoints
             self.start_live_connection(port)
             if not port.multi_connection:
                 [p.delete() for p in port.connected_pipes]
@@ -926,21 +961,21 @@ class NodeViewer(QtWidgets.QGraphicsView):
                 return
 
         if pipe:
-            if not self.LMB_state:
+            if not self.LMB_state or not pipe.isSelected():
                 return
 
             from_port = pipe.port_from_pos(pos, True)
-
             if from_port.locked:
                 return
 
             from_port.hovered = True
-
             attr = {
                 PortTypeEnum.IN.value: 'output_port',
                 PortTypeEnum.OUT.value: 'input_port'
             }
             self._detached_port = getattr(pipe, attr[from_port.port_type])
+            self._detached_waypoints = pipe.waypoints
+            self._live_pipe_from_selected_pipe = True
             self.start_live_connection(from_port)
             self._LIVE_PIPE.draw_path(self._start_port, cursor_pos=pos)
 
@@ -960,6 +995,15 @@ class NodeViewer(QtWidgets.QGraphicsView):
         """
         if self._LIVE_PIPE.isVisible() and event.button() == QtCore.Qt.RightButton:
             return
+
+        if self._LIVE_PIPE.isVisible() and getattr(self, '_live_pipe_from_selected_pipe', False):
+            self._live_pipe_from_selected_pipe = False
+            dist = math.hypot(
+                self._previous_pos.x() - self._origin_pos.x(),
+                self._previous_pos.y() - self._origin_pos.y(),
+            )
+            if dist <= 2.0:
+                return
 
         if event.button() != QtCore.Qt.MiddleButton:
             self.apply_live_connection(event)
@@ -1074,17 +1118,13 @@ class NodeViewer(QtWidgets.QGraphicsView):
         # if port disconnected from existing pipe.
         if end_port is None:
             if self._detached_port and not self._LIVE_PIPE.shift_selected:
-                dist = math.hypot(self._previous_pos.x() - self._origin_pos.x(),
-                                  self._previous_pos.y() - self._origin_pos.y())
-                if dist <= 2.0:  # cursor pos threshold.
-                    self.establish_connection(self._start_port,
-                                              self._detached_port)
-                    self._detached_port = None
-                else:
-                    disconnected.append((self._start_port, self._detached_port))
-                    self.connection_changed.emit(disconnected, connected)
-
+                self.establish_connection(
+                    self._start_port,
+                    self._detached_port,
+                    waypoints=self._detached_waypoints,
+                )
             self._detached_port = None
+            self._detached_waypoints = None
             self.end_live_connection()
             return
 
@@ -1116,8 +1156,6 @@ class NodeViewer(QtWidgets.QGraphicsView):
             same_node_connection,
             # if end port is the start port.
             end_port == self._start_port,
-            # if detached port is the end port.
-            self._detached_port == end_port,
             # if a port has a accept port type constrain.
             not accept_connection,
             # if a port has a reject port type constrain.
@@ -1126,8 +1164,13 @@ class NodeViewer(QtWidgets.QGraphicsView):
         if restore_connection:
             if self._detached_port:
                 to_port = self._detached_port or end_port
-                self.establish_connection(self._start_port, to_port)
+                self.establish_connection(
+                    self._start_port,
+                    to_port,
+                    waypoints=self._detached_waypoints,
+                )
                 self._detached_port = None
+                self._detached_waypoints = None
             self.end_live_connection()
             return
 
@@ -1135,17 +1178,20 @@ class NodeViewer(QtWidgets.QGraphicsView):
         if self._start_port.multi_connection and \
                 self._start_port in end_port.connected_ports:
             self._detached_port = None
+            self._detached_waypoints = None
             self.end_live_connection()
             return
 
         # register as disconnected if not acyclic.
         if self.acyclic and not self.acyclic_check(self._start_port, end_port):
             if self._detached_port:
-                disconnected.append((self._start_port, self._detached_port))
-
-            self.connection_changed.emit(disconnected, connected)
-
+                self.establish_connection(
+                    self._start_port,
+                    self._detached_port,
+                    waypoints=self._detached_waypoints,
+                )
             self._detached_port = None
+            self._detached_waypoints = None
             self.end_live_connection()
             return
 
@@ -1168,6 +1214,7 @@ class NodeViewer(QtWidgets.QGraphicsView):
         self.connection_changed.emit(disconnected, connected)
 
         self._detached_port = None
+        self._detached_waypoints = None
         self.end_live_connection()
 
     def start_live_connection(self, selected_port):
@@ -1200,6 +1247,19 @@ class NodeViewer(QtWidgets.QGraphicsView):
         self._LIVE_PIPE.clear_waypoints()
         self._live_waypoints = []
         self._start_port = None
+        self._detached_waypoints = None
+        self._live_pipe_from_selected_pipe = False
+
+    def _delete_pipes(self, pipes):
+        """
+        Disconnect and remove the given pipe items via connection_changed.
+        """
+        disconnected = []
+        for pipe in pipes:
+            if pipe.input_port and pipe.output_port:
+                disconnected.append((pipe.input_port, pipe.output_port))
+        if disconnected:
+            self.connection_changed.emit(disconnected, [])
 
     def establish_connection(self, start_port, end_port, waypoints=None):
         """
@@ -1210,7 +1270,10 @@ class NodeViewer(QtWidgets.QGraphicsView):
         self.scene().addItem(pipe)
         pipe.set_connections(start_port, end_port)
 
-        wps = waypoints or getattr(self, '_pending_pipe_waypoints', None) or getattr(self, '_live_waypoints', None)
+        if waypoints is not None:
+            wps = waypoints
+        else:
+            wps = getattr(self, '_pending_pipe_waypoints', None) or getattr(self, '_live_waypoints', None)
         if wps:
             pipe.waypoints = [
                 QtCore.QPointF(pt[0], pt[1]) if isinstance(pt, (list, tuple)) else QtCore.QPointF(pt)

@@ -212,9 +212,15 @@ class PipeItem(QtWidgets.QGraphicsPathItem):
 
     def boundingRect(self):
         rect = super(PipeItem, self).boundingRect()
-        if self._waypoints:
-            rect = rect.adjusted(-5.0, -5.0, 5.0, 5.0)
-        return rect
+        return rect.adjusted(-5.0, -5.0, 5.0, 5.0)
+
+    def shape(self):
+        path = self.path()
+        if path.isEmpty():
+            return path
+        stroker = QtGui.QPainterPathStroker()
+        stroker.setWidth(10.0)
+        return stroker.createStroke(path)
 
     def paint(self, painter, option, widget):
         """

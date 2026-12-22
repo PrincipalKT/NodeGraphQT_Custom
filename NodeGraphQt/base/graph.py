@@ -9,7 +9,8 @@ from pathlib import Path
 from Qt import QtCore, QtWidgets
 
 from NodeGraphQt.base.commands import (NodeAddedCmd, NodeMovedCmd,
-                                       NodesRemovedCmd, PortConnectedCmd)
+                                       NodesRemovedCmd, PipeWaypointsMovedCmd,
+                                       PortConnectedCmd)
 from NodeGraphQt.base.factory import NodeFactory
 from NodeGraphQt.base.menu import NodeGraphMenu, NodesMenu
 from NodeGraphQt.base.model import NodeGraphModel
@@ -406,6 +407,17 @@ class NodeGraph(QtCore.QObject):
         for node_view, prev_pos in node_data.items():
             node = self._model.nodes[node_view.id]
             self._undo_stack.push(NodeMovedCmd(node, node.pos(), prev_pos))
+        if len(node_data) >= 2 and self._viewer:
+            first_view, first_prev = next(iter(node_data.items()))
+            dx = first_view.xy_pos[0] - first_prev[0]
+            dy = first_view.xy_pos[1] - first_prev[1]
+            if dx != 0.0 or dy != 0.0:
+                internal_pipes = [
+                    p for p in set(self._viewer.get_pipes_from_nodes(list(node_data.keys())) or [])
+                    if p.waypoints
+                ]
+                if internal_pipes:
+                    self._undo_stack.push(PipeWaypointsMovedCmd(internal_pipes, dx, dy))
         self._undo_stack.endMacro()
 
     def _on_node_backdrop_updated(self, node_id, update_property, value):
@@ -1928,6 +1940,7 @@ class NodeGraph(QtCore.QObject):
                     node.view.align_ports()
 
         # build the connections.
+        pasted_pipe_cmds = []
         for connection in data.get('connections', []):
             nid, pname = connection.get('in', ('', ''))
             in_node = nodes.get(nid) or self.get_node_by_id(nid)
@@ -1948,24 +1961,42 @@ class NodeGraph(QtCore.QObject):
                 allow_connection = any([not in_port.model.connected_ports,
                                         in_port.model.multi_connection])
                 if allow_connection:
-                    self._undo_stack.push(
-                        PortConnectedCmd(
-                            in_port, out_port, emit_signal=False,
-                            waypoints=connection.get('waypoints')
-                        )
+                    cmd = PortConnectedCmd(
+                        in_port, out_port, emit_signal=False,
+                        waypoints=connection.get('waypoints')
                     )
+                    self._undo_stack.push(cmd)
+                    pasted_pipe_cmds.append((in_port, out_port, cmd))
 
                 # Run on_input_connected to ensure connections are fully set up
                 # after deserialization.
                 in_node.on_input_connected(in_port, out_port)
 
         node_objs = list(nodes.values())
-        if relative_pos:
-            self._viewer.move_nodes([n.view for n in node_objs])
-            [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
-        elif pos:
-            self._viewer.move_nodes([n.view for n in node_objs], pos=pos)
-            [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+        if node_objs and (relative_pos or pos):
+            ref_orig = node_objs[0].pos()
+            if relative_pos:
+                self._viewer.move_nodes([n.view for n in node_objs])
+                [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+            elif pos:
+                self._viewer.move_nodes([n.view for n in node_objs], pos=pos)
+                [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+            ref_new = node_objs[0].pos()
+            dx = ref_new[0] - ref_orig[0]
+            dy = ref_new[1] - ref_orig[1]
+            if dx != 0.0 or dy != 0.0:
+                for in_port, out_port, cmd in pasted_pipe_cmds:
+                    if cmd.waypoints:
+                        cmd.waypoints = [
+                            [round(wp[0] + dx, 1), round(wp[1] + dy, 1)]
+                            for wp in cmd.waypoints
+                        ]
+                    for pipe in in_port.view.connected_pipes:
+                        if pipe.output_port == out_port.view and pipe.waypoints:
+                            pipe.waypoints = [
+                                QtCore.QPointF(wp.x() + dx, wp.y() + dy)
+                                for wp in pipe.waypoints
+                            ]
 
         # Ensure all ports and connected pipes reflect the flipped state on pasted nodes
         for n in node_objs:
@@ -2816,6 +2847,7 @@ class SubGraph(NodeGraph):
                 })
 
         # build the connections.
+        pasted_pipe_cmds = []
         for connection in data.get('connections', []):
             nid, pname = connection.get('in', ('', ''))
             in_node = nodes.get(nid)
@@ -2830,20 +2862,43 @@ class SubGraph(NodeGraph):
             out_port = out_node.outputs().get(pname) if out_node else None
 
             if in_port and out_port:
-                self._undo_stack.push(
-                    PortConnectedCmd(
-                        in_port, out_port, emit_signal=False,
-                        waypoints=connection.get('waypoints')
-                    )
+                cmd = PortConnectedCmd(
+                    in_port, out_port, emit_signal=False,
+                    waypoints=connection.get('waypoints')
                 )
+                self._undo_stack.push(cmd)
+                pasted_pipe_cmds.append((in_port, out_port, cmd))
 
         node_objs = list(nodes.values())
-        if relative_pos:
-            self._viewer.move_nodes([n.view for n in node_objs])
-            [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
-        elif pos:
-            self._viewer.move_nodes([n.view for n in node_objs], pos=pos)
-            [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+        if node_objs and (relative_pos or pos):
+            ref_orig = node_objs[0].pos()
+            if relative_pos:
+                self._viewer.move_nodes([n.view for n in node_objs])
+                [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+            elif pos:
+                self._viewer.move_nodes([n.view for n in node_objs], pos=pos)
+                [setattr(n.model, 'pos', n.view.xy_pos) for n in node_objs]
+            ref_new = node_objs[0].pos()
+            dx = ref_new[0] - ref_orig[0]
+            dy = ref_new[1] - ref_orig[1]
+            if dx != 0.0 or dy != 0.0:
+                for in_port, out_port, cmd in pasted_pipe_cmds:
+                    if cmd.waypoints:
+                        cmd.waypoints = [
+                            [round(wp[0] + dx, 1), round(wp[1] + dy, 1)]
+                            for wp in cmd.waypoints
+                        ]
+                    for pipe in in_port.view.connected_pipes:
+                        if pipe.output_port == out_port.view and pipe.waypoints:
+                            pipe.waypoints = [
+                                QtCore.QPointF(wp.x() + dx, wp.y() + dy)
+                                for wp in pipe.waypoints
+                            ]
+                            pipe.draw_path(
+                                pipe.input_port,
+                                pipe.output_port,
+                                notify_crossings=False,
+                            )
 
         return node_objs
 

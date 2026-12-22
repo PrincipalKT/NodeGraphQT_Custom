@@ -235,6 +235,8 @@ class AbstractNodeItem(QtWidgets.QGraphicsItem):
         Returns:
             list[float]: x, y scene position.
         """
+        if self.parentItem() is None:
+            return [float(self.pos().x()), float(self.pos().y())]
         return [float(self.scenePos().x()), float(self.scenePos().y())]
 
     @xy_pos.setter

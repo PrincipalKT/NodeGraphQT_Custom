@@ -170,6 +170,38 @@ class NodeMovedCmd(QtWidgets.QUndoCommand):
         self.node.model.pos = self.pos
 
 
+class PipeWaypointsMovedCmd(QtWidgets.QUndoCommand):
+    """
+    Shifts waypoints on internal pipes when 2 or more connected nodes are moved together.
+    """
+
+    def __init__(self, pipes, dx, dy):
+        QtWidgets.QUndoCommand.__init__(self)
+        self.pipes = list(pipes)
+        self.dx = dx
+        self.dy = dy
+        self._skip_first_redo = True
+
+    def _shift(self, dx, dy):
+        from Qt import QtCore
+        for pipe in self.pipes:
+            if pipe.scene() and pipe.waypoints:
+                pipe.waypoints = [
+                    QtCore.QPointF(wp.x() + dx, wp.y() + dy)
+                    for wp in pipe.waypoints
+                ]
+                pipe.draw_path(pipe.input_port, pipe.output_port)
+
+    def undo(self):
+        self._shift(-self.dx, -self.dy)
+
+    def redo(self):
+        if self._skip_first_redo:
+            self._skip_first_redo = False
+            return
+        self._shift(self.dx, self.dy)
+
+
 class NodeAddedCmd(QtWidgets.QUndoCommand):
     """
     Node added command.

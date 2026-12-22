@@ -90,6 +90,9 @@ class NodeViewer(QtWidgets.QGraphicsView):
         self._prev_selection_nodes = []
         self._prev_selection_pipes = []
         self._node_positions = {}
+        self._drag_pipe_waypoints = None
+        self._drag_ref_node = None
+        self._drag_ref_orig_pos = None
 
         self._rubber_band = QtWidgets.QRubberBand(
             QtWidgets.QRubberBand.Rectangle, self
@@ -611,6 +614,18 @@ class NodeViewer(QtWidgets.QGraphicsView):
             n: xy_pos for n, xy_pos in self._node_positions.items()
             if n.xy_pos != xy_pos
         }
+        if self._drag_pipe_waypoints and self._drag_ref_node is not None:
+            dx = self._drag_ref_node.xy_pos[0] - self._drag_ref_orig_pos[0]
+            dy = self._drag_ref_node.xy_pos[1] - self._drag_ref_orig_pos[1]
+            for pipe, orig_wps in self._drag_pipe_waypoints.items():
+                pipe.waypoints = [
+                    QtCore.QPointF(wp.x() + dx, wp.y() + dy) for wp in orig_wps
+                ]
+                pipe.draw_path(pipe.input_port, pipe.output_port, notify_crossings=False)
+        self._drag_pipe_waypoints = None
+        self._drag_ref_node = None
+        self._drag_ref_orig_pos = None
+
         # only emit of node is not colliding with a pipe.
         if moved_nodes and not self.COLLIDING_state:
             self.moved_nodes.emit(moved_nodes)
@@ -724,6 +739,27 @@ class NodeViewer(QtWidgets.QGraphicsView):
 
         self._previous_pos = event.pos()
         super(NodeViewer, self).mouseMoveEvent(event)
+
+        if self.LMB_state and not self._rubber_band.isActive and len(self._node_positions) >= 2:
+            if self._drag_pipe_waypoints is None:
+                moved_set = list(self._node_positions.keys())
+                internal_pipes = set(self.get_pipes_from_nodes(moved_set) or [])
+                self._drag_ref_node, self._drag_ref_orig_pos = next(
+                    iter(self._node_positions.items())
+                )
+                self._drag_pipe_waypoints = {
+                    p: list(p.waypoints) for p in internal_pipes if p.waypoints
+                }
+            if self._drag_pipe_waypoints and self._drag_ref_node is not None:
+                dx = self._drag_ref_node.xy_pos[0] - self._drag_ref_orig_pos[0]
+                dy = self._drag_ref_node.xy_pos[1] - self._drag_ref_orig_pos[1]
+                for pipe, orig_wps in self._drag_pipe_waypoints.items():
+                    pipe.waypoints = [
+                        QtCore.QPointF(wp.x() + dx, wp.y() + dy) for wp in orig_wps
+                    ]
+                    pipe.draw_path(
+                        pipe.input_port, pipe.output_port, notify_crossings=False
+                    )
 
     def wheelEvent(self, event):
         try:
